@@ -94,3 +94,14 @@ test('Task notifications lead with how soon the task is', () => {
     assert.equal(N.lead(alert, at(11)), 'En retard depuis 10:00');
     assert.equal(N.taskBody({ ...alert, kind: 'deadline', today: true }, at(8), 'Work'), 'Date limite aujourd’hui\nWork');
 });
+
+test('Next wakeup follows reminders, snoozes, recap and the one-minute fallback', () => {
+    const now = at(7, 59) + 45000;
+    const tasks = [timed('a', 8)];
+    const next = (reminders, snoozed, idle) => N.plan(tasks, reminders, 'me', {...defaults, atDueTime: false},
+        now, 0, {}, snoozed, idle).next - now;
+    assert.equal(next([], {}, true), 60000);
+    assert.equal(next([], {}, false), 15000);
+    assert.equal(next([], {a: now + 1000}, false), 1000);
+    assert.equal(next([{item_id: 'a', due: {date: '2026-10-21T07:59:52'}}], {}, false), 7000);
+});

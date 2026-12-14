@@ -57,13 +57,14 @@ Item {
     property real startedAt: Date.now()
     property var shownAlerts: ({})
     property var snoozed: ({})
+    property var pendingAlerts: ({})
     readonly property string barMode: Bar.mode(preferences.barTask || "count")
     readonly property var barTasks: loaded ? Bar.selection(barMode, tasks, user.id, now.getTime()) : []
     readonly property string barText: Bar.label(barTasks, now.getTime())
     readonly property string barTitle: Bar.title(barTasks)
     readonly property string barDetail: Bar.detail(barTasks, now.getTime())
     readonly property var notifySettings: Notify.settings(preferences)
-    readonly property bool notifying: enableNotifications && configured && notifySettings.enabled
+    readonly property bool notifying: enableNotifications && preferencesLoaded && configured && notifySettings.enabled
     readonly property string notifierPath: decodeURIComponent(Qt.resolvedUrl("Notifier.py").toString().replace(/^file:\/\//, ""))
     // The bar uses a terminal font. Task text follows the desktop's UI font.
     readonly property string fontFamily: Qt.application.font.family
@@ -184,6 +185,7 @@ Item {
     }
     function applyToken(value) {
         cancelRequests();
+        shownAlerts = {}; snoozed = {}; pendingAlerts = {};
         token = String(value || "").trim();
         tasks = []; projects = []; sections = []; labels = []; collaborators = []; reminders = []; completedInfo = []; user = {};
         syncToken = "*"; loaded = false; error = ""; retryAfter = 0; lastSync = 0;
@@ -475,12 +477,17 @@ Item {
 
     function notify(request) {
         if (!notifier.running) return false;
+        request.account = String(user.id || "");
+        if (request.marker) {
+            request.receipt = Model.uuid();
+            pendingAlerts[request.marker] = {receipt: request.receipt, id: request.id, at: Date.now()};
+        }
         notifier.write(JSON.stringify(request) + "\n");
         return true;
     }
     function notifyTask(alert, nowMs) {
         var task = alert.task;
-        return notify({id: "task:" + task.id, marker: alert.key, urgent: alert.urgent, title: Model.plain(task.content),
+        return notify({id: "task:" + task.id, marker: alert.key, version: Notify.version(task, user.id), urgent: alert.urgent, title: Model.plain(task.content),
             body: Notify.taskBody(alert, nowMs, Model.projectPath(task.project_id, projectMap, task.section_id, sectionMap)),
             actions: [["default", Fr.t("text.ouvrir")], ["complete", Fr.t("text.terminer")], ["snooze", Fr.t("text.reporter_de_15_min")]]});
     }
@@ -490,31 +497,36 @@ Item {
         return notify({id: "recap", marker: preview === true ? "" : "recap-" + Model.dateKey(date), title: summary.title, body: summary.body, actions: [["default", Fr.t("text.ouvrir")]]});
     }
     function checkNotifications(idle) {
-        if (!notifying || !loaded) return;
-        var nowMs = Date.now(), date = new Date(nowMs), options = notifySettings, shown = Object.assign({}, shownAlerts), rest = Object.assign({}, snoozed);
-        Notify.taskAlerts(tasks, reminders, user.id, options, nowMs, startedAt - 60000, shown, snoozed).forEach(function(alert) {
-            if (alert.kind === "snooze") delete rest[String(alert.task.id)];
-            if (notifyTask(alert, nowMs)) shown[alert.key] = nowMs;
-        });
-        // The recap waits until you are at the computer, so it is not missed
-        // behind a lock screen or while you are away.
-        if (!idle && Notify.recapDue(options, date)) {
-            var recapKey = "recap-" + Model.dateKey(date);
-            if (options.recap && !shown[recapKey] && notifyRecap()) shown[recapKey] = nowMs;
-            if (options.deadlines) Notify.deadlineAlerts(tasks, user.id, date).forEach(function(alert) {
-                if (!shown[alert.key] && notifyTask(alert, nowMs)) shown[alert.key] = nowMs;
-            });
-        }
-        // Forgets what is long past, so the set does not grow for as long as the shell runs.
-        for (var key in shown) if (nowMs - shown[key] > 2 * 86400000) delete shown[key];
-        shownAlerts = shown; snoozed = rest;
+        if (!notifying || !loaded) return 60000;
+        var nowMs = Date.now();
+        for (var key in shownAlerts) if (nowMs - shownAlerts[key] > 2 * 86400000) delete shownAlerts[key];
+        for (var marker in pendingAlerts) if (nowMs - pendingAlerts[marker].at > 60000) delete pendingAlerts[marker];
+        for (var id in snoozed) if (nowMs - snoozed[id] > Notify.GRACE_MS) delete snoozed[id];
+        var plan = Notify.plan(tasks, reminders, user.id, notifySettings, nowMs, startedAt - 60000,
+                               Object.assign({}, shownAlerts, pendingAlerts), snoozed, idle);
+        plan.alerts.forEach(function(alert) { notifyTask(alert, nowMs); });
+        if (plan.recap) notifyRecap();
+        return Math.max(1, plan.next - Date.now());
     }
     function answerNotification(line) {
         var answer;
         try { answer = JSON.parse(line); } catch (e) { return; }
+        if (!answer || answer.account !== String(user.id || "")) return;
+        if (answer.receipt) {
+            var pending = pendingAlerts[answer.marker];
+            if (!pending || pending.receipt !== answer.receipt) return;
+            delete pendingAlerts[answer.marker];
+            if (answer.delivered) {
+                shownAlerts[answer.marker] = Date.now();
+                var taskKey = pending.id.slice(5);
+                if (answer.marker === taskKey + "@" + snoozed[taskKey]) delete snoozed[taskKey];
+            }
+            return;
+        }
         var id = String(answer.id || ""), action = String(answer.action || "");
         var taskId = id.indexOf("task:") === 0 ? id.slice(5) : "";
         var task = tasks.filter(function(t) { return String(t.id) === taskId; })[0];
+        if (action !== "default" && (!task || answer.version !== Notify.version(task, user.id))) return;
         if (action === "complete" && task) {
             if (!completeTask(task)) error = Fr.t("error.completion_busy", Model.plain(task.content));
         } else if (action === "snooze" && task) {
@@ -568,16 +580,37 @@ Item {
         command: ["/usr/bin/python3", root.notifierPath]
         stdinEnabled: true
         stdout: SplitParser { onRead: function(line) { root.answerNotification(line); } }
-        onExited: if (root.notifying) notifierRestart.start()
+        onStarted: root.queueNotifications()
+        onExited: {
+            root.pendingAlerts = {};
+            if (root.notifying) notifierRestart.start();
+        }
     }
-    onNotifyingChanged: notifier.running = notifying
+    onNotifyingChanged: { notifier.running = notifying; queueNotifications(); }
     Component.onCompleted: notifier.running = notifying
     Timer { id: notifierRestart; interval: 30000; onTriggered: if (root.notifying) notifier.running = true }
-    Timer {
-        interval: 15000; running: root.notifying && root.loaded; repeat: true; triggeredOnStart: true
-        onTriggered: root.checkNotifications(idleMonitor.isIdle)
+    function queueNotifications() {
+        if (notifying && loaded) Qt.callLater(runNotifications);
+        else notificationTimer.stop();
     }
-    IdleMonitor { id: idleMonitor; timeout: 120; respectInhibitors: true }
+    function runNotifications() {
+        notificationTimer.stop();
+        if (!notifying || !loaded || !notifier.running) return;
+        notificationTimer.interval = checkNotifications(idleMonitor.isIdle);
+        notificationTimer.start();
+    }
+    onTasksChanged: queueNotifications()
+    onRemindersChanged: queueNotifications()
+    onLoadedChanged: queueNotifications()
+    onNotifySettingsChanged: queueNotifications()
+    onSnoozedChanged: queueNotifications()
+    Timer { id: notificationTimer; onTriggered: root.runNotifications() }
+    IdleMonitor {
+        id: idleMonitor
+        timeout: 120
+        respectInhibitors: true
+        onIsIdleChanged: root.queueNotifications()
+    }
     SystemClock { id: clock; precision: SystemClock.Minutes }
     Timer { interval: 60000; running: root.configured; repeat: true; onTriggered: root.refresh() }
     Timer {

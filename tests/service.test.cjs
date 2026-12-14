@@ -33,7 +33,7 @@ function service() {
     const Notify = vm.createContext({ Fr: require("../i18n/Fr.js"), Model, Date });
     vm.runInContext(fs.readFileSync('ui/NotifyModel.js', 'utf8').replace(/^\.import.*$/gm, ''), Notify);
     ctx.sent = [];
-    Object.assign(ctx, { Notify, notifySettings: Notify.settings({}), notifying: true, loaded: true, startedAt: 0, shownAlerts: {}, snoozed: {}, projectMap: {}, sectionMap: {},
+    Object.assign(ctx, { Notify, notifySettings: Notify.settings({}), notifying: true, loaded: true, startedAt: 0, shownAlerts: {}, pendingAlerts: {}, snoozed: {}, projectMap: {}, sectionMap: {},
         notifier: { running: true, write(line) { ctx.sent.push(JSON.parse(line)); } } });
     ctx.Bulk = Bulk; ctx.bulkRetry = null; ctx.taskActionFinished = () => { ctx.bulkFinished = true; };
     const source = fs.readFileSync('Service.qml', 'utf8');
@@ -435,12 +435,12 @@ test('The recap waits while you are away and is sent once a day', () => {
 test('Notification buttons complete, snooze, or open the panel', () => {
     const {s, wires} = service();
     s.tasks = [{id: 't1', content: 'Call', project_id: 'p', priority: 1}];
-    s.answerNotification(JSON.stringify({id: 'task:t1', action: 'snooze'}));
+    s.answerNotification(JSON.stringify({account: '', version: s.Notify.version(s.tasks[0], s.user.id), id: 'task:t1', action: 'snooze'}));
     assert.ok(s.snoozed.t1 > Date.now() + 14 * 60000);
-    s.answerNotification(JSON.stringify({id: 'task:t1', action: 'complete'}));
+    s.answerNotification(JSON.stringify({account: '', version: s.Notify.version(s.tasks[0], s.user.id), id: 'task:t1', action: 'complete'}));
     assert.match(wires.at(-1).url, /\/tasks\/t1\/close$/);
     s.openPanel = () => { s.panelOpened = true; };
-    s.answerNotification(JSON.stringify({id: 'recap', action: 'default'}));
+    s.answerNotification(JSON.stringify({account: '', id: 'recap', action: 'default'}));
     assert.equal(s.panelOpened, true);
     s.answerNotification('not json');
 });
@@ -479,6 +479,56 @@ test('Quick Add from a command closes the panel and opens the overlay', () => {
     s.quickAdd();
     assert.equal(panel.opened, false);
     assert.deepEqual(s.summoned, ['crmne.todoist', '{}']);
+});
+
+test('Old notification actions cannot touch a new occurrence or edited task', () => {
+    const {s, wires} = service();
+    s.user = {id: 'me'};
+    const original = {id: 't', updated_at: 'v1', due: {date: '2026-12-14', is_recurring: true}};
+    s.notifyTask({task: original, key: 't@1'}, Date.now());
+    for (const change of [{due: {date: '2026-12-15'}}, {updated_at: 'v2'}]) {
+        s.tasks = [{...original, ...change}];
+        for (const action of ['complete', 'snooze'])
+            s.answerNotification(JSON.stringify({...s.sent[0], receipt: undefined, action}));
+    }
+    assert.equal(wires.length, 0);
+    assert.equal(s.snoozed.t, undefined);
+});
+
+test('Snooze survives downtime and negative receipts until confirmed delivery', () => {
+    const {s} = service();
+    s.tasks = [{id: 't', content: 'Task'}];
+    s.snoozed.t = Date.now() - 100;
+    s.notifier.running = false;
+    s.checkNotifications(true);
+    assert.equal(s.sent.length, 0);
+    s.notifier.running = true;
+    s.checkNotifications(true);
+    s.checkNotifications(true);
+    assert.equal(s.sent.length, 1);
+    const reply = (i, delivered) => s.answerNotification(JSON.stringify({...s.sent[i], delivered}));
+    reply(0, false);
+    assert.ok(s.snoozed.t);
+    s.checkNotifications(true);
+    assert.equal(s.sent.length, 2);
+    reply(0, true);
+    assert.ok(s.snoozed.t);
+    reply(1, true);
+    assert.equal(s.snoozed.t, undefined);
+    s.checkNotifications(true);
+    assert.equal(s.sent.length, 2);
+});
+
+test('Changing credentials clears notification state and ignores old replies', () => {
+    const {s} = service();
+    s.user = {id: 'first'};
+    s.snoozed.t = Date.now();
+    s.shownAlerts.recap = Date.now();
+    s.notifyRecap();
+    s.applyToken('another');
+    s.user = {id: 'second'};
+    s.answerNotification(JSON.stringify({...s.sent[0], delivered: true}));
+    for (const state of [s.snoozed, s.shownAlerts, s.pendingAlerts]) assert.deepEqual(Object.keys(state), []);
 });
 
 test('Empty incremental responses preserve collection identity, full sync clears old data', () => {

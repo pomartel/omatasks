@@ -52,11 +52,12 @@ function reminderTime(reminder, task) {
 // shown. `sinceMs` is the floor, so restarting the shell does not replay the
 // afternoon. A reminder at the task's own time and the at-time notification
 // share a key, so the task is announced once.
-function taskAlerts(tasks, reminders, userId, options, nowMs, sinceMs, shown, snoozed) {
+function taskAlerts(tasks, reminders, userId, options, nowMs, sinceMs, shown, snoozed, schedule) {
     var floor = Math.max(Number(sinceMs) || 0, nowMs - GRACE_MS), out = [], seen = {};
     var own = tasks.filter(function(t) { return mine(t, userId); }), byId = Model.byId(own);
     function add(task, at, kind, urgent) {
         var key = task.id + "@" + at;
+        if (schedule && at > nowMs) schedule(at);
         if (at === null || at > nowMs || at < floor || seen[key] || (shown || {})[key]) return;
         seen[key] = true;
         out.push({key: key, task: task, at: at, kind: kind, urgent: !!urgent});
@@ -71,8 +72,11 @@ function taskAlerts(tasks, reminders, userId, options, nowMs, sinceMs, shown, sn
         if (!due || !isFinite(due.getTime())) return;
         if (options.atDueTime) add(task, due.getTime(), "due", false);
         // Nagging stays within the task's day; the next recap lists it as overdue.
-        if (step > 0 && Model.dateKey(due) === today && nowMs - due.getTime() >= step)
-            add(task, due.getTime() + Math.floor((nowMs - due.getTime()) / step) * step, "overdue", false);
+        if (step > 0 && Model.dateKey(due) === today) {
+            var elapsed = Math.max(0, Math.floor((nowMs - due.getTime()) / step));
+            if (elapsed) add(task, due.getTime() + elapsed * step, "overdue", false);
+            if (schedule) schedule(due.getTime() + (elapsed + 1) * step);
+        }
     });
     Object.keys(snoozed || {}).forEach(function(id) { if (byId[id]) add(byId[id], snoozed[id], "snooze", false); });
     return out.sort(function(a, b) { return a.at - b.at; });
@@ -136,4 +140,28 @@ function lead(alert, nowMs) {
 function taskBody(alert, nowMs, projectText) {
     if (alert.kind === "deadline") return Fr.t(alert.today ? "notify.deadline_today" : "notify.deadline_tomorrow") + "\n" + projectText;
     return lead(alert, nowMs) + "\n" + projectText;
+}
+
+// Snapshot the occurrence, not just the task ID reused by recurring tasks.
+function version(task, userId) {
+    var due = task.due || {};
+    return JSON.stringify([userId, task.id, task.updated_at, due.date, due.datetime, due.timezone]);
+}
+
+function plan(tasks, reminders, userId, options, nowMs, since, shown, snoozed, idle) {
+    var date = new Date(nowMs), next = nowMs + 60000;
+    function schedule(at) { if (at > nowMs && at < next) next = at; }
+    var alerts = taskAlerts(tasks, reminders, userId, options, nowMs, since, shown, snoozed, schedule);
+    var recap = false;
+    if (!idle && (options.recap || options.deadlines)) {
+        var time = new Date(nowMs);
+        time.setHours(0, clockMinutes(options.recapTime), 0, 0);
+        schedule(time.getTime());
+        if (recapDue(options, date)) {
+            recap = options.recap && !shown["recap-" + Model.dateKey(date)];
+            if (options.deadlines) alerts = alerts.concat(deadlineAlerts(tasks, userId, date)
+                .filter(function(alert) { return !shown[alert.key]; }));
+        }
+    }
+    return {alerts: alerts, recap: recap, next: next};
 }

@@ -5,10 +5,10 @@
 # JSON lines on stdin and answers leave as JSON lines on stdout. The service
 # runs the system Python, which has PyGObject on Omarchy.
 #
-# Each request may name a marker. The first request to create that marker's
-# directory sends the notification (mkdir either creates or fails,
-# atomically), so a reloaded shell does not repeat this morning's recap.
-# Markers live in the runtime directory and are swept after two days.
+# Serialize delivery across shell reloads. Only a successful D-Bus reply
+# commits the account-specific marker, kept for two days.
+import fcntl
+import hashlib
 import json
 import os
 import shutil
@@ -35,20 +35,35 @@ def private(path):
     os.chmod(path, 0o700)
 
 
-def claim(marker):
+def deliver(request):
+    marker = request.get('marker')
     if not marker:
-        return True
+        send(request)
+        return
+    private(BASE)
+    private(SHOWN)
+    key = json.dumps([request['account'], marker]).encode()
+    path = os.path.join(SHOWN, hashlib.sha256(key).hexdigest())
+    with open(os.path.join(BASE, 'delivery.lock'), 'a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        cutoff = time.time() - 2 * 86400
+        for entry in os.scandir(SHOWN):
+            if entry.stat().st_mtime < cutoff:
+                shutil.rmtree(entry.path, ignore_errors=True)
+        if not os.path.isdir(path):
+            send(request)
+            os.mkdir(path)
+
+
+def notify(request):
     try:
-        private(BASE)
-        private(SHOWN)
-        for name in os.listdir(SHOWN):
-            path = os.path.join(SHOWN, name)
-            if os.path.getmtime(path) < time.time() - 2 * 86400:
-                shutil.rmtree(path, ignore_errors=True)
-        os.mkdir(os.path.join(SHOWN, marker))
-        return True
-    except OSError:
-        return False
+        deliver(request)
+        delivered = True
+    except (GLib.Error, OSError):
+        delivered = False
+    if request.get('receipt'):
+        print(json.dumps({'account': request['account'], 'receipt': request['receipt'],
+                          'marker': request['marker'], 'delivered': delivered}), flush=True)
 
 
 def icon():
@@ -62,26 +77,20 @@ def icon():
         return ''
 
 
-def notify(request):
-    marker = ''.join(c if c.isalnum() or c in '-_' else '_' for c in str(request.get('marker', '')))[:200]
-    if not claim(marker):
-        return
+def send(request):
     actions = []
     for key, label in request.get('actions', []):
         actions += [str(key), str(label)]
     hints = {'urgency': GLib.Variant('y', 2 if request.get('urgent') else 1)}
-    try:
-        nid = bus.call_sync(
-            'org.freedesktop.Notifications', '/org/freedesktop/Notifications',
-            'org.freedesktop.Notifications', 'Notify',
-            GLib.Variant('(susssasa{sv}i)', ('OmaTasks', 0, icon(), str(request['title']),
-                                             # The server reads the body as markup.
-                                             GLib.markup_escape_text(str(request.get('body', ''))),
-                                             actions, hints, -1)),
-            GLib.VariantType('(u)'), Gio.DBusCallFlags.NONE, -1, None).unpack()[0]
-        sent[nid] = str(request.get('id', ''))
-    except GLib.Error:
-        pass
+    nid = bus.call_sync(
+        'org.freedesktop.Notifications', '/org/freedesktop/Notifications',
+        'org.freedesktop.Notifications', 'Notify',
+        GLib.Variant('(susssasa{sv}i)', ('OmaTasks', 0, icon(), str(request['title']),
+                                         # The server reads the body as markup.
+                                         GLib.markup_escape_text(str(request.get('body', ''))),
+                                         actions, hints, -1)),
+        GLib.VariantType('(u)'), Gio.DBusCallFlags.NONE, -1, None).unpack()[0]
+    sent[nid] = {key: request.get(key) for key in ('id', 'account', 'version')}
 
 
 def answered(connection, sender, path, iface, signal, params, data):
@@ -89,7 +98,7 @@ def answered(connection, sender, path, iface, signal, params, data):
     if nid not in sent:
         return
     if signal == 'ActionInvoked':
-        print(json.dumps({'id': sent[nid], 'action': params[1]}), flush=True)
+        print(json.dumps({**sent[nid], 'action': params[1]}), flush=True)
     elif signal == 'NotificationClosed':
         sent.pop(nid, None)
 
@@ -109,8 +118,9 @@ def read(fd, condition):
     return True
 
 
-bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
-bus.signal_subscribe('org.freedesktop.Notifications', 'org.freedesktop.Notifications', None,
-                     '/org/freedesktop/Notifications', None, Gio.DBusSignalFlags.NONE, answered, None)
-GLib.io_add_watch(sys.stdin.fileno(), GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP, read)
-loop.run()
+if __name__ == '__main__':
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    bus.signal_subscribe('org.freedesktop.Notifications', 'org.freedesktop.Notifications', None,
+                         '/org/freedesktop/Notifications', None, Gio.DBusSignalFlags.NONE, answered, None)
+    GLib.io_add_watch(sys.stdin.fileno(), GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP, read)
+    loop.run()
