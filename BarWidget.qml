@@ -27,22 +27,36 @@ Panel {
             top = p;
         }
         var boxes = [];
-        function walk(item) {
-            if (!item || !item.visible) return;
-            // The bar's module lists and the centre anchor slot name their section.
-            if (typeof item.region === "string" && item.region !== "" && (item.entries !== undefined || item.entry !== undefined)) {
-                if (item.width > 0) {
-                    var at = item.mapToItem(top, 0, 0);
-                    boxes.push({region: item.region, left: at.x, right: at.x + item.width});
-                }
-                return;
-            }
-            for (var i = 0; i < item.children.length; i++) walk(item.children[i]);
-        }
-        walk(top);
+        sections.forEach(function(item) {
+            if (item.width <= 0) return;
+            var at = item.mapToItem(top, 0, 0);
+            boxes.push({region: item.region, left: at.x, right: at.x + item.width});
+        });
         textRoom = Math.max(0, label.width + Bar.sectionGap(region, boxes) - Style.space(16));
     }
-    Timer { interval: 2000; running: root.service !== null && root.service.barText !== "" && !button.vertical; repeat: true; triggeredOnStart: true; onTriggered: root.measureRoom() }
+    // Track visible bar sections, including changes in neighbouring widgets.
+    readonly property var sections: {
+        if (button.vertical || !service || !service.barText) return [];
+        var top = root, items = [];
+        while (top.parent) top = top.parent;
+        function collect(item) {
+            if (!item.visible) return;
+            if (item.region && (item.entries !== undefined || item.entry !== undefined)) items.push(item);
+            else for (var i = 0; i < item.children.length; i++) collect(item.children[i]);
+        }
+        collect(top);
+        return items;
+    }
+    onSectionsChanged: Qt.callLater(measureRoom)
+    Instantiator {
+        model: root.sections
+        delegate: Connections {
+            required property var modelData
+            target: modelData
+            function onXChanged() { Qt.callLater(root.measureRoom); }
+            function onWidthChanged() { Qt.callLater(root.measureRoom); }
+        }
+    }
     onOpenedChanged: if (opened && service) { taskList.openPanel(); if (Date.now() - service.lastSync > 15000) service.refresh(); }
 
     WidgetButton {
@@ -58,7 +72,7 @@ Panel {
             : (root.service.barTasks.length ? Bar.tooltip(root.service.barTasks, root.service.now.getTime()) + "\n\n" : "") + Fr.t("text.todoist_aujourdhui_clic_droit_ajout_rapide")
         onPressed: function(mouseButton) {
             if (mouseButton === Qt.RightButton && root.bar && root.bar.shell) { root.close(); root.bar.shell.summon(root.moduleName, "{}"); }
-            else if (mouseButton === Qt.MiddleButton && root.service) root.service.refresh();
+            else if (mouseButton === Qt.MiddleButton && root.service) root.service.refresh(true);
             else root.toggle();
         }
         Grid {
@@ -96,7 +110,7 @@ Panel {
                     objectName: "barTitle"
                     textFormat: Text.PlainText
                     visible: label.stage === "full" || label.stage === "short"
-                    width: label.stage === "full" ? implicitWidth : Math.max(0, root.textRoom - separatorMetrics.advanceWidth - detailMetrics.advanceWidth)
+                    width: label.stage === "short" ? Math.max(0, root.textRoom - separatorMetrics.advanceWidth - detailMetrics.advanceWidth) : titleMetrics.advanceWidth
                     text: root.service ? root.service.barTitle : ""
                     elide: Text.ElideRight
                     font.family: button.fontFamily; font.pixelSize: button.fontSize

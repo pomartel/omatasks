@@ -41,7 +41,18 @@ ShellRoot {
         visible: true
         implicitWidth: 700; implicitHeight: 560
         color: Commons.Color.popups.background
-        Plugin.BarWidget { id: widget; x: 8; y: 8; bar: barApi }
+        Item {
+            id: neighbour
+            property string region: "left"
+            property var entries: []
+            width: 10
+        }
+        Item {
+            property string region: "right"
+            property var entries: []
+            x: 460; width: 230
+            Plugin.BarWidget { id: widget; x: 8; y: 8; bar: barApi }
+        }
         Tasks.TaskList { id: taskList; x: 8; y: 48; width: 456; height: 500; service: service }
         // The control: if Qt's default format stops fetching, or this test stops
         // being able to see a fetch, check-bar fails instead of passing quietly.
@@ -81,6 +92,14 @@ ShellRoot {
             measured.font.pixelSize = title.font.pixelSize;
             measured.text = title.text;
             verify(Math.abs(title.implicitWidth - measured.advanceWidth) < 2, title.implicitWidth + " vs " + measured.advanceWidth);
+        }
+        function test_neighbour_resize_updates_room_without_polling() {
+            tryVerify(function() { return isFinite(widget.textRoom); });
+            var before = widget.textRoom;
+            neighbour.width += 20;
+            tryCompare(widget, "textRoom", before - 20);
+            neighbour.width -= 20;
+            tryCompare(widget, "textRoom", before);
         }
         function test_panel_and_details_show_tags_as_text() {
             taskList.showTask(service.tasks[0]);
