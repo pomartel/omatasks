@@ -93,6 +93,16 @@ function linkText(text) {
 }
 function asArray(items) { return Array.isArray(items) ? items : items && typeof items === "object" ? Object.keys(items).map(function(k) { return items[k]; }).filter(function(x) { return x && typeof x === "object"; }) : []; }
 function byId(items) { var out = {}; asArray(items).forEach(function(x) { out[String(x.id)] = x; }); return out; }
+function groupBy(items, field) {
+    var groups = Object.create(null);
+    items.forEach(function(item) {
+        if (item[field] == null) return;
+        var key = String(item[field]);
+        if (!groups[key]) groups[key] = [];
+        groups[key].push(item);
+    });
+    return groups;
+}
 function merge(previous, updates, full) {
     var map = full ? {} : byId(previous);
     asArray(updates).forEach(function(x) { if (x.is_deleted) delete map[String(x.id)]; else map[String(x.id)] = x; });
@@ -143,7 +153,15 @@ function manualCompare(a, b, view) {
     return Number(a.child_order || a.order || 0) - Number(b.child_order || b.order || 0);
 }
 function sortTasks(tasks, mode, view, projects, people) {
-    function dateSort(t) { var time = dueTime(t); return time ? time.getTime() : scheduledDay(t) ? dateFromKey(scheduledDay(t)).getTime() + 86399999 : Infinity; }
+    var dates = Object.create(null);
+    function dateSort(t) {
+        if (dates[t.id] === undefined) {
+            var time = dueTime(t), day = time ? "" : scheduledDay(t);
+            // A local calendar day can be 23 or 25 hours long.
+            dates[t.id] = time ? time.getTime() : day ? dateFromKey(addDays(day, 1)).getTime() - 1 : Infinity;
+        }
+        return dates[t.id];
+    }
     return tasks.slice().sort(function(a, b) {
         var result = 0;
         if (mode === "name") result = compareText(plain(a.content), plain(b.content));
@@ -161,7 +179,7 @@ function viewRows(tasks, projectList, collaborators, options, view, userId, now)
     var projects = byId(projectList), people = byId(collaborators), today = dateKey(now);
     var selected = tasks.filter(function(t) { return inView(t, view, today, projects) && matches(t, options, userId, today); });
     selected = sortTasks(selected, options.sorting, view, projects, people);
-    var groups = {}, keys = [];
+    var groups = Object.create(null), keys = [];
 
     selected.forEach(function(t) {
         if (options.grouping === "label") {

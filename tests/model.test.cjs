@@ -75,3 +75,25 @@ test('A task appears under every label when grouped by label', () => {
     assert.deepEqual(plain(rows.filter(r => r.kind === 'group').map(r => r.title)), ['email', 'next']);
     assert.equal(rows.filter(r => r.task).length, 2);
 });
+
+test('Label groups accept names inherited from Object', () => {
+    const names = ['constructor', '__proto__', 'toString'];
+    const rows = M.viewRows([task('t', {labels: names})], projects, [], {...M.DEFAULT_VIEW, grouping: 'label'}, 'today', 'me', today);
+    assert.deepEqual(plain(rows.filter(r => r.task).map(r => r.groupKey)).sort(), names.sort());
+});
+
+test('All-day tasks sort just before the next local midnight across DST', () => {
+    const tz = process.env.TZ;
+    try {
+        process.env.TZ = 'America/Toronto';
+        for (const day of ['2026-03-08', '2026-11-01']) {
+            const dates = [day + 'T23:30:00', day, M.addDays(day, 1) + 'T00:30:00'];
+            const tasks = dates.map((date, i) => task(String(i), {due: {date}})).reverse();
+            for (const mode of ['smart', 'date'])
+                assert.deepEqual(M.sortTasks(tasks, mode, 'today', {}, {}).map(t => t.due.date), dates);
+        }
+    } finally {
+        if (tz === undefined) delete process.env.TZ;
+        else process.env.TZ = tz;
+    }
+});
