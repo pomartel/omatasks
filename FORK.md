@@ -20,7 +20,9 @@ pour supporter les changements de réseau et les reprises de veille. Les
 écritures ne sont pas rejouées automatiquement par curl.
 Les réponses sont limitées à 16 Mio avec curl 8.4 ou plus récent, y compris
 quand le serveur n’annonce pas leur taille. Une réponse plus volumineuse
-interrompt la requête et affiche une erreur.
+interrompt la requête et affiche une erreur. La synchronisation automatique
+est alors suspendue jusqu’à une actualisation manuelle ou un changement
+de compte. En temps normal, elle a lieu une fois par minute.
 
 ## Comportements conservés
 
@@ -29,7 +31,7 @@ interrompt la requête et affiche une erreur.
 - **Inbox** : tâches principales sans date de planification, dans tous les
   projets. Une date limite seule ne les exclut pas. Les sous-tâches restent
   dans les détails du parent, hors des listes principales et du compteur.
-- Dernier onglet restauré après fermeture ou redémarrage.
+- Ouverture sur Aujourd’hui avec la première tâche sélectionnée.
 - Interface française, dates françaises et anglaises lors des modifications,
   champs Qt natifs pour les accents, touches mortes, Compose et annulation.
   La restriction upstream de lecture du presse-papiers ne s’applique donc pas.
@@ -38,7 +40,11 @@ interrompt la requête et affiche une erreur.
 - Liens HTTP/HTTPS et Markdown cliquables ; ouverture des tâches dans la
   fenêtre webapp Todoist. Les champs non modifiés restent inchangés.
 - Compteur dans la barre par défaut, taille d’icône accordée à qs-yadm.
-  Les nouveaux modes de barre et notifications upstream restent disponibles.
+  La barre adapte le titre aux changements de largeur des sections.
+- Les boutons de notification vérifient le compte et la version locale de
+  la tâche. Un report reste en attente jusqu’à confirmation du serveur de
+  notifications, dans la fenêtre de rattrapage de dix minutes. Les reports
+  sont en mémoire et ne survivent pas au redémarrage complet du shell.
 - Les noms de tâches affichés dans la barre sont traités comme du texte brut,
   afin qu’une balise d’image ne déclenche pas de requête réseau.
 - Première ligne du titre centrée sur le rond de complétion, selon les
@@ -82,6 +88,7 @@ des évolutions upstream. `EditParser.js` porte le parseur de modification,
 
 ```sh
 node --test tests/*.test.cjs
+python3 tests/notifier_test.py
 tests/check-bar
 tests/check-drag
 tests/check-composer
