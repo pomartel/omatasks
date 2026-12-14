@@ -49,6 +49,8 @@ Item {
     property real lastSync: 0
     property real retryAfter: 0
     property real nextSyncRetry: 0
+    property bool syncTooLarge: false
+    property bool ingesting: false
     property int syncFailures: 0
     property date now: clock.date
     property var widgets: []
@@ -70,8 +72,17 @@ Item {
     readonly property var sectionMap: Model.byId(sections)
     readonly property int panelWidth: Math.max(360, Math.min(1000, Number(preferences.panelWidth) || 420))
     readonly property int panelHeight: Math.max(280, Math.min(1200, Number(preferences.panelHeight) || 560))
+    readonly property string today: Model.dateKey(now)
+    readonly property var childrenByParent: Model.groupBy(tasks, "parent_id")
+    readonly property var remindersByTask: Model.groupBy(reminders, "item_id")
+    readonly property var peopleById: Model.byId(collaborators)
+    readonly property var completedByTask: {
+        var index = Object.create(null);
+        completedInfo.forEach(function(info) { if (info.item_id != null) index[info.item_id] = info; });
+        return index;
+    }
     readonly property int todayCount: tasks.filter(function(t) {
-        return Model.inView(t, "today", Model.dateKey(now), projectMap) && Model.matches(t, Model.DEFAULT_VIEW, user.id, Model.dateKey(now));
+        return Model.inView(t, "today", today, projectMap) && Model.matches(t, Model.DEFAULT_VIEW, user.id, today);
     }).length
     property string stateDir: (Quickshell.env("XDG_CONFIG_HOME") || Quickshell.env("HOME") + "/.config") + "/omatasks-fr"
 
@@ -176,7 +187,7 @@ Item {
         token = String(value || "").trim();
         tasks = []; projects = []; sections = []; labels = []; collaborators = []; reminders = []; completedInfo = []; user = {};
         syncToken = "*"; loaded = false; error = ""; retryAfter = 0; lastSync = 0;
-        syncFailures = 0;
+        syncFailures = 0; syncTooLarge = false;
         completionIds = {};
         lastCompletion = null;
         reorderCache = {};
@@ -203,7 +214,7 @@ Item {
     Component { id: httpRequest; HttpRequest {} }
     function request(method, path, body, credential, callback, requestId) {
         var transport = httpRequest.createObject(root), epoch = generation;
-        var entry = {transport: transport, started: Date.now(), done: false};
+        var entry = {transport: transport, done: false};
         function finish(data, message, status) {
             if (entry.done) return;
             entry.done = true;
@@ -221,9 +232,10 @@ Item {
         if (path === "/sync") payload = Object.keys(body).map(function(key) {
             return encodeURIComponent(key) + "=" + encodeURIComponent(typeof body[key] === "string" ? body[key] : JSON.stringify(body[key]));
         }).join("&");
+        transport.timeoutCallback = entry.timeout;
         transport.send(method, Model.API_BASE + path, payload, headers, function(response) {
             if (entry.done || epoch !== generation) return;
-            if (response.tooLarge) { finish(null, Fr.t("error.response_too_large"), 0); return; }
+            if (response.tooLarge) { finish(null, Fr.t("error.response_too_large"), 413); return; }
             var status = response.status;
             if (status < 200 || status >= 300) {
                 if (status === 429) root.retryAfter = Date.now() + Math.max(60, Number(response.retryAfter) || 60) * 1000;
@@ -234,19 +246,38 @@ Item {
             finish(data, "", status);
         });
     }
+    function syncRequest(commands, callback) {
+        var payload = {sync_token: syncToken, resource_types: ["items", "projects", "sections", "labels", "user", "collaborators", "reminders", "completed_info"]};
+        if (commands) payload.commands = commands;
+        request("POST", "/sync", payload, token, callback);
+    }
     function ingest(data) {
+        ingesting = true;
+        try { applySync(data); } finally { ingesting = false; }
+    }
+    function applySync(data) {
         var full = data.full_sync === true;
-        tasks = Model.merge(tasks, data.items, full).filter(Model.active);
-        projects = Model.merge(projects, data.projects, full).filter(function(p) { return !p.is_archived; });
-        sections = Model.merge(sections, data.sections, full).filter(function(s) { return !s.is_archived; });
-        labels = Model.merge(labels, data.labels, full);
-        collaborators = Model.merge(collaborators, data.collaborators, full);
-        reminders = Model.merge(reminders, data.reminders, full);
-        completedInfo = Model.mergeCompleted(completedInfo, data.completed_info, full);
+        function changed(items) { return full || Model.asArray(items).length > 0; }
+        function visible(item) { return !item.is_archived; }
+        var next = changed(data.items) ? Model.merge(tasks, data.items, full).filter(Model.active) : tasks;
+        if (data.day_orders && Object.keys(data.day_orders).length) {
+            var ordered = next;
+            next.forEach(function(t, index) {
+                var order = data.day_orders[t.id];
+                if (order === undefined || order === t.day_order) return;
+                if (ordered === next) ordered = next.slice();
+                ordered[index] = Object.assign({}, t, {day_order: order});
+            });
+            next = ordered;
+        }
+        if (next !== tasks) tasks = next;
+        if (changed(data.projects)) projects = Model.merge(projects, data.projects, full).filter(visible);
+        if (changed(data.sections)) sections = Model.merge(sections, data.sections, full).filter(visible);
+        if (changed(data.labels)) labels = Model.merge(labels, data.labels, full);
+        if (changed(data.collaborators)) collaborators = Model.merge(collaborators, data.collaborators, full);
+        if (changed(data.reminders)) reminders = Model.merge(reminders, data.reminders, full);
+        if (changed(data.completed_info)) completedInfo = Model.mergeCompleted(completedInfo, data.completed_info, full);
         if (data.user) user = data.user;
-        if (data.day_orders) tasks = tasks.map(function(t) {
-            return data.day_orders[t.id] !== undefined ? Object.assign({}, t, {day_order: data.day_orders[t.id]}) : t;
-        });
         syncToken = data.sync_token || "*";
         loaded = true; lastSync = Date.now();
     }
@@ -258,12 +289,14 @@ Item {
     }
     function refresh(manual) {
         if (!configured || loading || saving || connecting || Date.now() < retryAfter) return;
-        if (manual !== true && Date.now() < nextSyncRetry) return;
+        if (manual !== true && (syncTooLarge || Date.now() < nextSyncRetry)) return;
         nextSyncRetry = 0;
+        syncTooLarge = false;
         loading = true;
-        request("POST", "/sync", {sync_token: syncToken, resource_types: ["items", "projects", "sections", "labels", "user", "collaborators", "reminders", "completed_info"]}, token, function(data, message, status) {
+        syncRequest(null, function(data, message, status) {
             loading = false;
             if (message) {
+                if (status === 413) syncTooLarge = true;
                 if (status === 0 || status === 408 || status === 429 || status >= 500) scheduleSyncRetry(message);
                 else error = message;
                 return;
@@ -313,7 +346,7 @@ Item {
         var recurring = task.due && task.due.is_recurring;
         var command = {type: recurring ? "item_update_date_complete" : "item_uncomplete", uuid: record.uuid, args: {id: String(task.id)}};
         if (recurring) { command.args.due = task.due; command.args.is_forward = false; }
-        request("POST", "/sync", {sync_token: syncToken, resource_types: ["items", "projects", "sections", "labels", "user", "collaborators", "reminders", "completed_info"], commands: [command]}, token, function(data, message) {
+        syncRequest([command], function(data, message) {
             saving = false;
             var result = data && data.sync_status && data.sync_status[command.uuid];
             if (data && data.sync_token) ingest(data);
@@ -329,7 +362,7 @@ Item {
     }
     function updateTask(taskId, commands) {
         if (!commands.length || !beginWrite()) return false;
-        request("POST", "/sync", {sync_token: syncToken, resource_types: ["items", "projects", "sections", "labels", "user", "collaborators", "reminders", "completed_info"], commands: commands}, token, function(data, message) {
+        syncRequest(commands, function(data, message) {
             saving = false;
             if (message) { error = message; operationFailed(message); return; }
             var status = data && data.sync_status || {};
@@ -364,22 +397,12 @@ Item {
     }
     function sendTaskActionBatch(job) {
         var batch = job.commands.slice(0, 100);
-        request("POST", "/sync", {sync_token: syncToken, resource_types: ["items", "projects", "sections", "labels", "user", "collaborators", "reminders", "completed_info"], commands: batch}, token, function(data, message) {
-            var statuses = data && data.sync_status || {}, failed = [];
-            batch.forEach(function(command) {
-                if (message || statuses[command.uuid] !== "ok") failed.push(command);
-                else job.saved++;
-            });
-            job.commands = failed.concat(job.commands.slice(batch.length));
-            // Duplicated children may be sent in a later batch than their parent.
-            var mapping = data && data.temp_id_mapping || {};
-            job.commands.forEach(function(command) {
-                if (mapping[command.args.parent_id]) command.args.parent_id = mapping[command.args.parent_id];
-            });
+        syncRequest(batch, function(data, message) {
+            var failed = Bulk.acceptBatch(job, batch, data, message);
             if (data && data.sync_token) ingest(data);
             else syncToken = "*";
             if (failed.length) {
-                var result = statuses[failed[0].uuid];
+                var result = data && data.sync_status && data.sync_status[failed[0].uuid];
                 saving = false;
                 error = (job.saved ? job.saved + Fr.t("text.modifications_enregistrees") : "") + (message || (result && result.error) || Fr.t("text.todoist_na_pas_confirme_les_modifications")) + Fr.t("text.reessayez_pour_terminer_les_modifications_restantes");
                 operationFailed(error); return;
@@ -418,7 +441,7 @@ Item {
     }
     function sendReorderBatch() {
         var pending = pendingReorder, batch = pending.commands.slice(pending.offset, pending.offset + 100);
-        request("POST", "/sync", {sync_token: syncToken, resource_types: ["items", "projects", "sections", "labels", "user", "collaborators", "reminders", "completed_info"], commands: batch}, token, function(data, message) {
+        syncRequest(batch, function(data, message) {
             var statuses = data && data.sync_status || {}, failed = [];
             batch.forEach(function(command) {
                 if (message || statuses[command.uuid] !== "ok") { failed.push(command); return; }
@@ -555,14 +578,11 @@ Item {
         onTriggered: root.checkNotifications(idleMonitor.isIdle)
     }
     IdleMonitor { id: idleMonitor; timeout: 120; respectInhibitors: true }
-    SystemClock { id: clock; precision: SystemClock.Minutes; onDateChanged: root.refresh() }
+    SystemClock { id: clock; precision: SystemClock.Minutes }
     Timer { interval: 60000; running: root.configured; repeat: true; onTriggered: root.refresh() }
     Timer {
-        interval: 1000; running: root.configured && root.nextSyncRetry > 0; repeat: true
-        onTriggered: { if (Date.now() >= root.nextSyncRetry) root.refresh(); }
-    }
-    Timer {
-        interval: 1000; running: root.requests.length > 0; repeat: true
-        onTriggered: root.requests.slice().forEach(function(r) { if (Date.now() - r.started > 20000) r.timeout(); })
+        running: root.configured && root.nextSyncRetry > 0 && !root.connecting && !root.saving
+        interval: Math.max(1, Math.min(2147483647, root.nextSyncRetry - Date.now()))
+        onTriggered: root.refresh()
     }
 }

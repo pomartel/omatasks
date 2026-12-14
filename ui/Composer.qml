@@ -13,7 +13,7 @@ import "../EditParser.js" as Inline
 ColumnLayout {
     id: root
     required property var service
-    readonly property string fontFamily: service.fontFamily
+    readonly property string fontFamily: service ? service.fontFamily : Qt.application.font.family
     property var editingTask: null
     property bool inlineTask: false
     readonly property real titleBaseline: input.baselineOffset
@@ -26,10 +26,10 @@ ColumnLayout {
     property string duration: "0"
     property string durationUnit: "minute"
     readonly property bool editing: editingTask !== null
-    readonly property var existingReminders: editing ? service.reminders.filter(function(r) { return String(r.item_id) === String(editingTask.id) && removedReminders.indexOf(String(r.id)) < 0; }) : []
+    readonly property var existingReminders: editing && service ? (service.remindersByTask[editingTask.id] || []).filter(function(r) { return removedReminders.indexOf(String(r.id)) < 0; }) : []
     property string initialProjectId: ""
     property string initialDue: ""
-    property var project: service.projectMap[initialProjectId] || null
+    property var project: service ? service.projectMap[initialProjectId] || null : null
     property var section: null
     property var taskLabels: []
     property int priority: 0
@@ -48,7 +48,7 @@ ColumnLayout {
     property bool editingToken: false
     property int choiceIndex: 0
     property var highlightSpans: []
-    readonly property var parsed: editing ? {tokens: [], labels: []} : Draft.parse(input.text, service, project)
+    readonly property var parsed: editing || !service ? {tokens: [], labels: []} : Draft.parse(input.text, service, project)
     readonly property var shownProject: parsed.project || project
     readonly property var shownSection: parsed.section || section
     readonly property var shownAssignee: parsed.assignee || assignee
@@ -57,8 +57,8 @@ ColumnLayout {
     readonly property string shownReminder: parsed.reminder || reminder
     readonly property string shownDuration: parsed.duration || ""
     readonly property var shownLabels: taskLabels.concat(parsed.labels.filter(function(l) { return taskLabels.indexOf(l) < 0; }))
-    readonly property var choices: Draft.choices(pickerKind, activeToken ? activeToken.query.replace(/\\(.)/g, "$1") : search.text, service, shownProject)
-    readonly property var inbox: service.projects.find(function(p) { return p.inbox_project; }) || null
+    readonly property var choices: !service ? [] : Draft.choices(pickerKind, activeToken ? activeToken.query.replace(/\\(.)/g, "$1") : search.text, service, shownProject)
+    readonly property var inbox: !service ? null : service.projects.find(function(p) { return p.inbox_project; }) || null
     readonly property var inlineEdit: {
         if (!editing || !originalTask) return null;
         try { return Inline.parse(originalTask, input.text, Model.dueDay(originalTask)); } catch (e) { return null; }
@@ -82,7 +82,7 @@ ColumnLayout {
         section = service.sectionMap[data.sectionId] || null;
         taskLabels = data.labels; priority = data.priority; due = data.due; deadline = data.deadline;
         duration = String(data.duration); durationUnit = data.durationUnit;
-        var person = Model.byId(service.collaborators)[data.assigneeId];
+        var person = service.peopleById[data.assigneeId];
         assignee = data.assigneeId ? {id: data.assigneeId, name: person ? person.full_name || person.name : Fr.t("text.responsable")} : null;
     }
     function submitEdit() {
@@ -192,7 +192,7 @@ ColumnLayout {
         });
         return rects;
     }
-    function updateHighlights() { highlightSpans = highlightRects(); }
+    function updateHighlights() { if (root && typeof root.highlightRects === "function") highlightSpans = root.highlightRects(); }
     function setDate(value) {
         removeTyped("due");
         due = Draft.normalizeDate(value);
@@ -431,7 +431,7 @@ ColumnLayout {
         spacing: Style.space(4)
         Action { fontFamily: root.fontFamily; Layout.fillWidth: true; Layout.minimumWidth: 0; maximumWidth: root.width; leftAligned: true; text: (root.shownProject && !root.shownProject.inbox_project ? "# " : "") + root.projectName + " ▾"; iconName: !root.shownProject || root.shownProject.inbox_project ? "inbox" : ""; tip: Fr.t("text.projet_e43d18"); enabled: !root.submitting; onClicked: root.openPicker("project") }
         Action { fontFamily: root.fontFamily; text: Fr.t("text.annuler"); enabled: !root.submitting; onClicked: { root.reset(); root.cancelled(); } }
-        Action { fontFamily: root.fontFamily; text: root.submitting ? (root.editing ? Fr.t("text.enregistrement") : Fr.t("text.ajout")) : root.editing ? Fr.t("text.enregistrer") : Fr.t("text.ajouter_une_tache_207387"); selected: true; enabled: !root.service.saving && input.text.trim().length > 0; onClicked: root.submit() }
+        Action { fontFamily: root.fontFamily; text: root.submitting ? (root.editing ? Fr.t("text.enregistrement") : Fr.t("text.ajout")) : root.editing ? Fr.t("text.enregistrer") : Fr.t("text.ajouter_une_tache_207387"); selected: true; enabled: !!root.service && !root.service.saving && input.text.trim().length > 0; onClicked: root.submit() }
     }
     Label { font.family: root.fontFamily; Layout.fillWidth: true; visible: text !== ""; text: root.message; wrapMode: Text.WordWrap; elide: Text.ElideNone; color: Commons.Color.urgent }
     Connections {

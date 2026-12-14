@@ -28,13 +28,13 @@ Item {
     function completeTask() { return service.completeTask(task); }
     readonly property string dueText: Model.dueLabel(task, service.now, view, grouping)
     readonly property string projectText: Model.projectPath(task.project_id, service.projectMap, task.section_id, service.sectionMap)
-    readonly property int childCount: service.tasks.filter(function(t) { return String(t.parent_id) === String(root.task.id); }).length
+    readonly property int childCount: (service.childrenByParent[task.id] || []).length
     readonly property int completedChildren: {
-        var info = service.completedInfo.filter(function(x) { return String(x.item_id) === String(root.task.id); })[0];
+        var info = service.completedByTask[task.id];
         return info ? Number(info.completed_items) || 0 : 0;
     }
-    readonly property bool hasReminder: service.reminders.some(function(r) { return String(r.item_id) === String(root.task.id); })
-    readonly property var person: Model.byId(service.collaborators)[Model.assigned(task)]
+    readonly property bool hasReminder: !!service.remindersByTask[task.id]
+    readonly property var person: service.peopleById[Model.assigned(task)]
     readonly property var metadata: {
         var parts = [];
         if (childCount + completedChildren) parts.push({text: "⑂ " + completedChildren + "/" + (childCount + completedChildren), color: Commons.Color.popups.text});

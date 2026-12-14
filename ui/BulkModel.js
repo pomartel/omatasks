@@ -39,12 +39,13 @@ function commands(tasks, ids, action, value, now) {
         return command;
     }
     if (["complete", "delete", "move", "duplicate"].indexOf(action) >= 0) selected = roots(selected, tasks);
+    var children = action === "duplicate" ? Model.groupBy(tasks, "parent_id") : null;
     function duplicate(task, parentId) {
         var args = {content: task.content, description: task.description || "", project_id: task.project_id, priority: task.priority || 1, labels: (task.labels || []).slice()};
         ["due", "deadline", "duration", "section_id", "responsible_uid"].forEach(function(key) { if (task[key]) args[key] = task[key]; });
         if (parentId || task.parent_id) args.parent_id = parentId || task.parent_id;
         var command = add("item_add", args, true);
-        tasks.filter(function(t) { return String(t.parent_id) === String(task.id); }).forEach(function(child) { duplicate(child, command.temp_id); });
+        (children[task.id] || []).forEach(function(child) { duplicate(child, command.temp_id); });
     }
     selected.forEach(function(task) {
         var args = {id: String(task.id)};
@@ -79,4 +80,19 @@ function commands(tasks, ids, action, value, now) {
         add("item_update", args);
     });
     return result;
+}
+
+function acceptBatch(job, batch, data, message) {
+    var statuses = data && data.sync_status || {}, failed = [];
+    batch.forEach(function(command) {
+        if (message || statuses[command.uuid] !== "ok") failed.push(command);
+        else job.saved++;
+    });
+    job.commands = failed.concat(job.commands.slice(batch.length));
+    // Duplicated children may be sent in a later batch than their parent.
+    var mapping = data && data.temp_id_mapping || {};
+    job.commands.forEach(function(command) {
+        if (mapping[command.args.parent_id]) command.args.parent_id = mapping[command.args.parent_id];
+    });
+    return failed;
 }

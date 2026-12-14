@@ -25,7 +25,7 @@ function service() {
     vm.runInContext(fs.readFileSync('ui/EditModel.js', 'utf8').replace(/^\.import.*$/gm, ''), Edit);
     const Bulk = vm.createContext({ Fr: require("../i18n/Fr.js"), Model, Edit, Date });
     vm.runInContext(fs.readFileSync('ui/BulkModel.js', 'utf8').replace(/^\.import.*$/gm, ''), Bulk);
-    const ctx = vm.createContext({ Fr: require("../i18n/Fr.js"), completingTask: false, undoRequested: false, Order, preferences: {}, now: new Date(2026, 8, 15, 12), pendingReorder: null, reorderCache: {}, settingsFile: { setText() {} }, Model, httpRequest: {createObject() { return new Transport(); }}, Date, requests: [], completionIds: {}, generation: 0, token: 'test-token', configured: true, loading: false, saving: false, connecting: false, storageReady: true, error: '', retryAfter: 0, nextSyncRetry: 0, syncFailures: 0, syncToken: '*', tasks: [], projects: [], sections: [], labels: [], collaborators: [], reminders: [], completedInfo: [], user: {}, lastSync: 0, taskAdded() { ctx.added = true; }, taskUpdated(id) { ctx.updated = id; }, taskCompleted(id) { ctx.completed = id; }, operationFailed(message) { ctx.failed = message; } });
+    const ctx = vm.createContext({ Fr: require("../i18n/Fr.js"), completingTask: false, undoRequested: false, Order, preferences: {}, now: new Date(2026, 8, 15, 12), pendingReorder: null, reorderCache: {}, settingsFile: { setText() {} }, Model, httpRequest: {createObject() { return new Transport(); }}, Date, requests: [], completionIds: {}, generation: 0, token: 'test-token', configured: true, loading: false, saving: false, connecting: false, storageReady: true, error: '', retryAfter: 0, nextSyncRetry: 0, syncTooLarge: false, syncFailures: 0, syncToken: '*', tasks: [], projects: [], sections: [], labels: [], collaborators: [], reminders: [], completedInfo: [], user: {}, lastSync: 0, taskAdded() { ctx.added = true; }, taskUpdated(id) { ctx.updated = id; }, taskCompleted(id) { ctx.completed = id; }, operationFailed(message) { ctx.failed = message; } });
     ctx.root = ctx;
     const Bar = vm.createContext({ Fr: require("../i18n/Fr.js"), Model, Date });
     vm.runInContext(fs.readFileSync('ui/BarModel.js', 'utf8').replace(/^\.import.*$/gm, ''), Bar);
@@ -479,4 +479,39 @@ test('Quick Add from a command closes the panel and opens the overlay', () => {
     s.quickAdd();
     assert.equal(panel.opened, false);
     assert.deepEqual(s.summoned, ['crmne.todoist', '{}']);
+});
+
+test('Empty incremental responses preserve collection identity, full sync clears old data', () => {
+    const {s} = service();
+    const keys = ['tasks', 'projects', 'sections', 'labels', 'collaborators', 'reminders', 'completedInfo'];
+    const old = keys.map(key => s[key] = [{id: 'a'}]);
+    s.ingest({sync_token: 'next', items: [], day_orders: {}, reminders: [], completed_info: []});
+    keys.forEach((key, i) => assert.equal(s[key], old[i]));
+    assert.equal(s.syncToken, 'next');
+    s.ingest({sync_token: 'ordered', day_orders: {a: 1}});
+    const ordered = s.tasks;
+    assert.equal(ordered[0].day_order, 1);
+    s.ingest({sync_token: 'same', day_orders: {a: 1}});
+    assert.equal(s.tasks, ordered);
+    s.ingest({sync_token: 'full', full_sync: true});
+    keys.forEach(key => assert.equal(s[key].length, 0));
+});
+
+test('Oversized sync stops automatic attempts until a manual refresh succeeds', () => {
+    const {s, wires} = service();
+    s.refresh();
+    wires[0].callback({tooLarge: true});
+    assert.equal(s.nextSyncRetry, 0);
+    s.refresh();
+    assert.equal(wires.length, 1);
+    s.refresh(true);
+    wires[1].respond(200, {sync_token: 'ok'});
+    s.refresh();
+    assert.equal(wires.length, 3);
+});
+
+test('Only one periodic sync wakes the service and the clock only updates labels', () => {
+    const source = fs.readFileSync('Service.qml', 'utf8');
+    assert.doesNotMatch(source, /onDateChanged:.*refresh/);
+    assert.equal(source.match(/repeat: true; onTriggered: root.refresh\(\)/g)?.length, 1);
 });

@@ -9,13 +9,22 @@ Item {
     id: root
     property string input: ""
     property var callback: null
+    property var timeoutCallback: null
+    Timer {
+        id: watchdog
+        interval: 20000
+        onTriggered: if (root.timeoutCallback) root.timeoutCallback()
+    }
 
     function send(method, url, payload, headers, done) {
         callback = done;
         input = Http.config(method, url, payload, headers);
         process.running = true;
+        if (timeoutCallback) watchdog.start();
     }
     function dispose() {
+        watchdog.stop();
+        timeoutCallback = null;
         callback = null;
         input = "";
         process.signal(9);

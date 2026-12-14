@@ -39,7 +39,7 @@ FocusScope {
     property real dropY: 0
     readonly property bool dragging: dragIndex >= 0
     readonly property var options: service.viewOptions(view)
-    readonly property var rows: dragRows || heldRows || Model.viewRows(service.tasks, service.projects, service.collaborators, options, view, service.user.id, service.now)
+    readonly property var rows: dragRows || heldRows || Model.viewRows(service.tasks, service.projects, service.collaborators, options, view, service.user.id, Model.dateFromKey(service.today))
     readonly property bool setupVisible: !service.configured || settingsOpen
     readonly property real preferredHeight: Math.min(Style.space(service.panelHeight), setupVisible ? setup.implicitHeight + Style.space(68) : Math.max(details.opened || taskMenu.visible ? Style.space(440) : Style.space(110), list.contentHeight + header.height + status.height + selectionBar.height + Style.space(8)))
     signal closeRequested()
@@ -52,7 +52,8 @@ FocusScope {
         list.contentY = list.originY + Math.max(0, Math.min(offset, list.contentHeight - list.height));
     }
     onRowsChanged: {
-        updateListModel();
+        if (service.ingesting) Qt.callLater(updateListModel);
+        else updateListModel();
         var visible = Bulk.visibleIds(rows);
         selectedIds = selectedIds.filter(function(id) { return visible.indexOf(id) >= 0; });
         if (visible.indexOf(keyboardTaskId) < 0) keyboardTaskId = "";

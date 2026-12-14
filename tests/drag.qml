@@ -8,6 +8,8 @@ import "plugin" as Plugin
 import "plugin/ui" as Tasks
 
 ShellRoot {
+    id: fixtureRoot
+    readonly property var fixtureService: service
     FontMetrics { id: alignmentMetrics }
     Component { id: alignmentRow; Tasks.TaskRow {} }
     property var taskList: taskListLoader.item
@@ -69,7 +71,7 @@ ShellRoot {
         Loader {
             id: taskListLoader
             anchors.fill: parent
-            sourceComponent: Tasks.TaskList { property string openedTask: ""; property string openedLink: ""; function openInTodoist(task) { openedTask = String(task.id); } function openTaskLink(url) { openedLink = url; } anchors.fill: parent; anchors.margins: 18; service: service }
+            sourceComponent: Tasks.TaskList { property string openedTask: ""; property string openedLink: ""; function openInTodoist(task) { openedTask = String(task.id); } function openTaskLink(url) { openedLink = url; } anchors.fill: parent; anchors.margins: 18; service: fixtureRoot.fixtureService }
         }
     }
     TestCase {

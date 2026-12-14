@@ -18,12 +18,12 @@ Item {
     property bool completing: false
     property string message: ""
     readonly property bool busy: completing || (editor.item ? editor.item.submitting : false)
-    readonly property var subtasks: service.tasks.filter(function(t) { return String(t.parent_id) === String(root.task.id); })
-    readonly property var taskReminders: service.reminders.filter(function(r) { return String(r.item_id) === String(root.task.id); })
+    readonly property var subtasks: service.childrenByParent[task.id] || []
+    readonly property var taskReminders: service.remindersByTask[task.id] || []
     readonly property var parentTask: service.tasks.find(function(t) { return String(t.id) === String(root.task.parent_id); }) || null
-    readonly property var person: Model.byId(service.collaborators)[Model.assigned(task)]
+    readonly property var person: service.peopleById[Model.assigned(task)]
     readonly property int completedChildren: {
-        var record = service.completedInfo.find(function(x) { return String(x.item_id) === String(root.task.id); });
+        var record = service.completedByTask[task.id];
         return record ? Number(record.completed_items) || 0 : 0;
     }
     readonly property var information: [
