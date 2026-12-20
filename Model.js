@@ -51,7 +51,7 @@ function plain(text) {
     links(source).reverse().forEach(function(link) {
         if (link.named) source = source.slice(0, link.index) + link.label + source.slice(link.end);
     });
-    return source.replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1").replace(/\s+/g, " ").trim();
+    return source.replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/__([^_]+)__/g, "$1").replace(/~~([^~]+)~~/g, "$1").replace(/(^|[^\w*])\*([^*\s](?:[^*]*[^*\s])?)\*(?![\w*])/g, "$1$2").replace(/`([^`]+)`/g, "$1").replace(/\s+/g, " ").trim();
 }
 function links(text) {
     var source = String(text || ""), found = [], match;
@@ -81,15 +81,31 @@ function firstTaskLink(task) {
     var found = links(task.content).concat(links(task.description));
     return found.length ? found[0].url : "";
 }
+// Todoist inline formatting on already escaped text. Code spans stay literal.
+function inlineMarkdown(escaped) {
+    return escaped.split(/(`[^`\n]+`)/).map(function(part, index) {
+        if (index % 2) return part;
+        return part
+            .replace(/\*\*(?=\S)([^*\n]*?\S)\*\*/g, "<b>$1</b>")
+            .replace(/__(?=\S)([^_\n]*?\S)__/g, "<b>$1</b>")
+            .replace(/~~(?=\S)([^~\n]*?\S)~~/g, "<s>$1</s>")
+            .replace(/(^|[^\w*])\*(?=[^\s*])([^*\n]*?[^\s*])?\*(?![\w*])/g, function(all, before, inner) {
+                return inner === undefined ? all : before + "<i>" + all.slice(before.length + 1, -1) + "</i>";
+            })
+            .replace(/(^|[^\w_])_(?=[^\s_])([^_\n]*?[^\s_])?_(?![\w_])/g, function(all, before, inner) {
+                return inner === undefined ? all : before + "<i>" + all.slice(before.length + 1, -1) + "</i>";
+            });
+    }).join("");
+}
 function linkText(text) {
     function escape(value) { return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"); }
-    function anchor(url, label) { return '<a href="' + escape(url) + '"><u>' + escape(label) + '</u></a>'; }
+    function anchor(url, label) { return '<a href="' + escape(url) + '"><u>' + inlineMarkdown(escape(label)) + '</u></a>'; }
     var source = String(text || ""), result = "", end = 0;
     links(source).forEach(function(link) {
-        result += escape(source.slice(end, link.index)) + anchor(link.url, link.label) + escape(link.suffix);
+        result += inlineMarkdown(escape(source.slice(end, link.index))) + anchor(link.url, link.label) + escape(link.suffix);
         end = link.end;
     });
-    return (result + escape(source.slice(end))).replace(/\n/g, "<br>");
+    return (result + inlineMarkdown(escape(source.slice(end)))).replace(/\n/g, "<br>");
 }
 function asArray(items) { return Array.isArray(items) ? items : items && typeof items === "object" ? Object.keys(items).map(function(k) { return items[k]; }).filter(function(x) { return x && typeof x === "object"; }) : []; }
 function byId(items) { var out = {}; asArray(items).forEach(function(x) { out[String(x.id)] = x; }); return out; }

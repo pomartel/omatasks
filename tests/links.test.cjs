@@ -31,3 +31,13 @@ test('first task link follows the same rules as displayed links', () => {
     assert.equal(model.firstTaskLink({content: 'No link', description: 'See https://example.com/path).'}), 'https://example.com/path');
     assert.equal(model.firstTaskLink({content: '[Run](javascript:alert(1))'}), '');
 });
+test('Todoist inline formatting is rendered without enabling markup', () => {
+    assert.equal(model.linkText('**De :** Félix\n*Note* et ~~ancien~~ __fort__ _doux_'),
+        '<b>De :</b> Félix<br><i>Note</i> et <s>ancien</s> <b>fort</b> <i>doux</i>');
+    assert.equal(model.linkText('[**Sujet**](https://example.com) **<img src=x>**'),
+        '<a href="https://example.com"><u><b>Sujet</b></u></a> <b>&lt;img src=x&gt;</b>');
+    assert.equal(model.linkText('snake_case_name 2 * 3 * 4 a*b*c'), 'snake_case_name 2 * 3 * 4 a*b*c');
+    assert.equal(model.linkText('`**code**` et **gras**'), '`**code**` et <b>gras</b>');
+    assert.equal(model.linkText('** pas gras ** et *'), '** pas gras ** et *');
+    assert.equal(model.plain('**De :** Félix ~~x~~ *y* __z__'), 'De : Félix x y z');
+});
